@@ -470,85 +470,78 @@ scheduler(void)
   c->proc = 0;
 
   for(;;){
-
-    // bật interrupt
+    // Bật ngắt
     intr_on();
 
-    int max_prio = 0;
+    struct proc *best_p = 0; 
+    
+    // Khởi tạo bằng -1, nhưng lát nữa ta sẽ ép kiểu cẩn thận
+    int max_prio = -1;
+    int max_wait = -1;
 
-    // ===================================
-    // VÒNG 1: AGING + TÌM PRIORITY MAX
-    // ===================================
-
+    // =========================================================
+    // VÒNG 1: TÌM ỨNG CỬ VIÊN + TIE-BREAKER
+    // =========================================================
     for(p = proc; p < &proc[NPROC]; p++) {
-
       acquire(&p->lock);
 
       if(p->state == RUNNABLE) {
-
-        // tăng wait time
+        
         p->wait_time++;
 
-        // AGING
+        // SỬA LỖI IN SỐ 11: Chỉ in log nếu thực sự được thăng cấp
         if(p->wait_time >= 10) {
-
-          printf("AGING: pid %d priority -> %d\n",
-                 p->pid,
-                 p->priority + 1);
-
           if(p->priority < 10) {
+            printf("AGING: pid %d priority -> %d\n", p->pid, p->priority + 1);
             p->priority++;
           }
-
           p->wait_time = 0;
         }
 
-        // tìm priority lớn nhất
-        if(p->priority > max_prio) {
-          max_prio = p->priority;
+        // SỬA LỖI ÉP KIỂU: Chuyển uint sang int trước khi so sánh
+        int current_prio = (int)p->priority;
+        int current_wait = (int)p->wait_time;
+
+        // Thuật toán Tie-breaker: Chọn Priority cao nhất. 
+        // Nếu bằng nhau, chọn Wait Time lớn nhất!
+        if(current_prio > max_prio || 
+          (current_prio == max_prio && current_wait > max_wait)) {
+            
+            max_prio = current_prio;
+            max_wait = current_wait;
+            best_p = p; 
         }
       }
-
+      
       release(&p->lock);
     }
 
-    // ===================================
-    // VÒNG 2: CHỌN PROCESS ĐỂ CHẠY
-    // ===================================
+    // =========================================================
+    // VÒNG 2: GIAO CPU
+    // =========================================================
+    if(best_p != 0) {
+      acquire(&best_p->lock);
 
-    if(max_prio > 0) {
+      if(best_p->state == RUNNABLE) {
+        
+        best_p->state = RUNNING;
+        best_p->wait_time = 0; 
 
-      for(p = proc; p < &proc[NPROC]; p++) {
+        c->proc = best_p;
+        swtch(&c->context, &best_p->context); 
+        c->proc = 0;
 
-        acquire(&p->lock);
-
-        if(p->state == RUNNABLE &&
-           p->priority == max_prio) {
-
-          p->state = RUNNING;
-
-          p->wait_time = 0;
-
-          c->proc = p;
-
-          swtch(&c->context, &p->context);
-
-          c->proc = 0;
-
-          if(p->priority > 2){
-             p->priority--;
-}
-          release(&p->lock);
-
-          break;
-        }
-        else {
-          release(&p->lock);
+        // Phạt priority sau khi dùng CPU
+        if(best_p->priority > 2){
+           best_p->priority--;
         }
       }
+      
+      release(&best_p->lock);
     }
   }
 }
+
 // Switch to scheduler.  Must hold only p->lock
 // and have changed proc->state. Saves and restores
 // intena because intena is a property of this
@@ -657,6 +650,8 @@ sleep(void *chan, struct spinlock *lk)
 
 // Wake up all processes sleeping on channel chan.
 // Caller should hold the condition lock.
+// Wake up all processes sleeping on channel chan.
+// Caller should hold the condition lock.
 void
 wakeup(void *chan)
 {
@@ -667,12 +662,19 @@ wakeup(void *chan)
       acquire(&p->lock);
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
+        
+        p->wait_time = 0;
+        
+        if(p->priority < 10) {
+            p->priority = 10;
+            // XÓA HOẶC COMMENT DÒNG DƯỚI ĐÂY LẠI
+            // printf("I/O BOOST: PID %d wake up -> priority boosted to 10\n", p->pid);
+        }
       }
       release(&p->lock);
     }
   }
 }
-
 // Kill the process with the given pid.
 // The victim won't exit until it tries to return
 // to user space (see usertrap() in trap.c).
